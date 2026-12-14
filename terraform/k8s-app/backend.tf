@@ -75,7 +75,7 @@ resource "kubernetes_deployment_v1" "backend" {
           # Ready = can answer AND reach Postgres -> only then it receives traffic
           readiness_probe {
             http_get {
-              path = "/api/health/"
+              path = "/api/broken/" # S9 rollback demo: this path does not exist, pods never become Ready
               port = 8000
             }
             initial_delay_seconds = 10
