@@ -196,6 +196,38 @@ terraform -chdir=terraform/kind-cluster destroy
 
 ---
 
+## Status and picking this up again
+
+**Status (2026-12-14):**
+- Code for Missions 1 and 2 is complete and merged through PRs.
+- `terraform fmt` and `terraform validate` pass for both stacks, and the backend tests pass.
+- Not run end-to-end on the VM yet, so the screenshots above are still to be taken.
+
+**Checklist to resume:**
+1. Start the VM (`192.168.56.10`). Give it at least **6 GB RAM**: kind, Jenkins and the app together use about 4 GB.
+2. `git pull` the repo on the VM, then run `sudo bash scripts/linux/m14-setup.sh` (safe to run again).
+3. In Jenkins, check the credentials `dockerhub` and `db-password` and the Multibranch job (Script Path `app/Jenkinsfile`).
+4. Build `main` with `DEPLOY_TARGET=kubernetes`. Open `http://192.168.56.10:30080`.
+5. Take the screenshots S1–S9.
+6. For S9 (rollback), make the backend fail on purpose and merge that through a PR:
+   - Example: change the readiness path to `/api/broken/` in `terraform/k8s-app/backend.tf`.
+   - The build must go red with `rollout undo` in the log.
+   - Revert the change with another PR afterwards.
+
+**Gotchas to remember:**
+- **The AWS emulator (moto) keeps state in memory.** If the `aws-emulator` container restarts, both Terraform state files are lost, but the kind cluster still exists. Fix it with one of these:
+  - Delete the cluster (`docker rm -f fuchka-control-plane`) and let the pipeline recreate everything.
+  - `terraform import` the resources.
+- **Jenkins must be in the `docker` group** (the setup script does this and restarts Jenkins). If a build says `permission denied ... docker.sock`, run `sudo systemctl restart jenkins`.
+- **The kubeconfig belongs to the `jenkins` user** (`/var/lib/jenkins/.kube/config`). To use kubectl as yourself, run `sudo cat` on that file into `~/.kube/config`.
+- **After `kubectl rollout undo`, Terraform's state still has the bad tag.** That is fine: the next green build applies a new tag and fixes the drift.
+- **No webhooks:** the VM is on a host-only network, so Jenkins scans the repo every minute instead.
+- **Ports:** Jenkins 8080, Compose shop 8088, Kubernetes shop 30080, AWS emulator 4566.
+
+**If continuing to Missions 3–8:**
+- Swap the kind stack for EKS (`terraform/kind-cluster` → an `eks` stack) and keep `k8s-app` as it is. Only the provider's kubeconfig/context changes.
+- Move images to ECR and set `REGISTRY` in the Jenkinsfile's `environment {}`.
+
 ## Scope
 
 Only **Mission 1** and **Mission 2** are in this submission. Missions 3–8 need a real AWS account (EKS/ECR and similar), which I don't have, and there wasn't enough time. Everything here runs locally on a single VM. The AWS emulator only stands in for the Terraform state backend.
