@@ -1,25 +1,48 @@
-// Mission 4: Open the Shop
-// GitHub push -> test -> build -> push to Docker Hub -> deploy over SSH -> health check
-// If the health check fails, the post { failure } block rolls back to the last good version.
+// Module 14 - Mission 1: Pipeline Makeover (+ Mission 2 Kubernetes deploy)
+// Runs as a Multibranch Pipeline on the shop VM (Jenkins, Docker, Terraform, kubectl all local).
+//   every branch / PR : Checkout -> Test -> Build images
+//   main only         : Push to Docker Hub -> Deploy (docker-compose OR kubernetes) -> Smoke test
+// Every change to this file goes through a Pull Request. No editing in the Jenkins UI, no Replay.
 pipeline {
-    agent { label 'linux' }
+    agent any
 
-    triggers { githubPush() }
+    parameters {
+        choice(name: 'DEPLOY_TARGET',
+               choices: ['kubernetes', 'docker-compose'],
+               description: 'Where main is deployed: the kind cluster (default) or the old single-server Docker Compose')
+    }
 
     options {
+        timeout(time: 30, unit: 'MINUTES')
         timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
         disableConcurrentBuilds()
-        buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
     environment {
+        // --- names used in many places: change them here only ---
+        APP_NAME       = 'tea-adda'
+        REGISTRY       = 'docker.io'
         DOCKERHUB_USER = 'jubayer254'
+        BACKEND_IMAGE  = "${DOCKERHUB_USER}/${APP_NAME}-backend"
+        FRONTEND_IMAGE = "${DOCKERHUB_USER}/${APP_NAME}-frontend"
         SHOP_HOST      = '192.168.56.10'
-        SHOP_USER      = 'shopagent'
-        APP_URL        = 'http://192.168.56.10:8088'
-        DEPLOY_DIR     = '/home/shopagent/tea-adda'
-        BACKEND_IMAGE  = 'jubayer254/tea-adda-backend'
-        FRONTEND_IMAGE = 'jubayer254/tea-adda-frontend'
+
+        // --- docker-compose target ---
+        COMPOSE_DIR    = "${JENKINS_HOME}/deploy/${APP_NAME}"
+        COMPOSE_URL    = "http://${SHOP_HOST}:8088"
+
+        // --- kubernetes target ---
+        K8S_NAMESPACE  = 'fuchka-jubayerdevops'
+        K8S_URL        = "http://${SHOP_HOST}:30080"
+        TF_CLUSTER_DIR = 'terraform/kind-cluster'
+        TF_APP_DIR     = 'terraform/k8s-app'
+
+        // AWS emulator (moto) holds the Terraform state; it accepts any key, these are not real secrets
+        AWS_ACCESS_KEY_ID     = 'test'
+        AWS_SECRET_ACCESS_KEY = 'test'
+        AWS_DEFAULT_REGION    = 'ap-south-1'
+        TF_IN_AUTOMATION      = 'true'
     }
 
     stages {
@@ -29,12 +52,13 @@ pipeline {
                 script {
                     env.TAG = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
                     currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.TAG}"
+                    currentBuild.description = env.BRANCH_NAME == 'main' ? "deploy -> ${params.DEPLOY_TARGET}" : 'test only'
                 }
-                echo "Building version ${env.TAG}"
+                echo "Branch ${env.BRANCH_NAME}, version ${env.TAG}"
             }
         }
 
-        stage('Test') {
+        stage('Test') {            // every branch and every PR
             steps {
                 sh '''
                     docker run --rm -v "$PWD/app/backend:/src" -w /src python:3.12-slim \
@@ -43,7 +67,7 @@ pipeline {
             }
         }
 
-        stage('Build images') {
+        stage('Build images') {    // every branch: proves the Dockerfiles still build
             steps {
                 sh '''
                     docker build -t $BACKEND_IMAGE:$TAG  app/backend
@@ -53,50 +77,117 @@ pipeline {
         }
 
         stage('Push to Docker Hub') {
+            when { branch 'main' }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'dockerhub',
                                                   usernameVariable: 'DH_USER',
                                                   passwordVariable: 'DH_TOKEN')]) {
                     sh '''
-                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin $REGISTRY
                         docker push $BACKEND_IMAGE:$TAG
                         docker push $FRONTEND_IMAGE:$TAG
-                        docker logout
+                        docker logout $REGISTRY
                     '''
                 }
             }
         }
 
-        stage('Deploy over SSH') {
+        stage('Deploy: docker-compose') {
+            when {
+                allOf {
+                    branch 'main'
+                    expression { params.DEPLOY_TARGET == 'docker-compose' }
+                }
+            }
             steps {
-                withCredentials([sshUserPrivateKey(credentialsId: 'shop-ssh', keyFileVariable: 'SSH_KEY'),
-                                 string(credentialsId: 'db-password', variable: 'DB_PASSWORD')]) {
+                withCredentials([string(credentialsId: 'db-password', variable: 'DB_PASSWORD')]) {
                     sh '''
-                        SSH_OPTS="-i $SSH_KEY -o StrictHostKeyChecking=accept-new"
-                        ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "mkdir -p $DEPLOY_DIR"
-                        scp $SSH_OPTS app/docker-compose.yml app/deploy.sh $SHOP_USER@$SHOP_HOST:$DEPLOY_DIR/
-                        # The password travels over SSH stdin, never on a command line or in Git
-                        printf 'DB_PASSWORD=%s\\n' "$DB_PASSWORD" | \
-                          ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "umask 077 && cat > $DEPLOY_DIR/secrets.env"
-                        ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "bash $DEPLOY_DIR/deploy.sh deploy $TAG"
+                        mkdir -p "$COMPOSE_DIR"
+                        cp app/docker-compose.yml app/deploy.sh "$COMPOSE_DIR/"
+                        ( umask 077; printf 'DB_PASSWORD=%s\\n' "$DB_PASSWORD" > "$COMPOSE_DIR/secrets.env" )
+                        APP_URL="$COMPOSE_URL" bash "$COMPOSE_DIR/deploy.sh" deploy "$TAG"
+                    '''
+                }
+            }
+            post {
+                success { sh 'bash "$COMPOSE_DIR/deploy.sh" mark-good "$TAG"' }
+                failure {
+                    sh '''
+                        if [ -s "$COMPOSE_DIR/last_good_tag" ]; then
+                          APP_URL="$COMPOSE_URL" bash "$COMPOSE_DIR/deploy.sh" rollback
+                        else
+                          echo "No good version yet, nothing to roll back to"
+                        fi
                     '''
                 }
             }
         }
 
-        stage('Health check') {
+        stage('Deploy: kubernetes') {
+            when {
+                allOf {
+                    branch 'main'
+                    expression { params.DEPLOY_TARGET == 'kubernetes' }
+                }
+            }
             steps {
+                // 1. state backend (S3 + lock table on the AWS emulator)
+                sh 'bash scripts/linux/aws-emulator.sh'
+
+                // 2. the cluster (no-op when it already exists)
+                sh '''
+                    terraform -chdir=$TF_CLUSTER_DIR init -input=false
+                    terraform -chdir=$TF_CLUSTER_DIR apply -input=false -auto-approve
+                '''
+
+                // 3. the app: new image tag; DB password goes from the Jenkins credential to TF_VAR_db_password
+                withCredentials([string(credentialsId: 'db-password', variable: 'TF_VAR_db_password')]) {
+                    sh '''
+                        terraform -chdir=$TF_APP_DIR init -input=false
+                        terraform -chdir=$TF_APP_DIR apply -input=false -auto-approve -var="image_tag=$TAG"
+                    '''
+                }
+
+                // 4. Terraform does not wait for the pods: kubectl decides if the rollout worked
+                sh '''
+                    kubectl -n $K8S_NAMESPACE rollout status statefulset/postgres --timeout=180s
+                    kubectl -n $K8S_NAMESPACE rollout status deployment/backend  --timeout=180s
+                    kubectl -n $K8S_NAMESPACE rollout status deployment/frontend --timeout=120s
+                    kubectl -n $K8S_NAMESPACE get pods,svc,hpa -o wide
+                '''
+            }
+            post {
+                failure {
+                    echo "Rollout of ${env.TAG} failed: kubectl rollout undo"
+                    // On the very first deploy there is no older revision; "|| true" keeps the log readable
+                    sh '''
+                        kubectl -n $K8S_NAMESPACE rollout undo deployment/backend  || true
+                        kubectl -n $K8S_NAMESPACE rollout undo deployment/frontend || true
+                        kubectl -n $K8S_NAMESPACE rollout status deployment/backend  --timeout=120s || true
+                        kubectl -n $K8S_NAMESPACE rollout status deployment/frontend --timeout=120s || true
+                        kubectl -n $K8S_NAMESPACE get pods -o wide || true
+                    '''
+                }
+            }
+        }
+
+        stage('Smoke test') {
+            when { branch 'main' }
+            steps {
+                script {
+                    env.SHOP_URL = params.DEPLOY_TARGET == 'kubernetes' ? env.K8S_URL : env.COMPOSE_URL
+                }
                 sh '''
                     for i in $(seq 1 20); do
-                      if curl -fsS "$APP_URL/api/health/"; then
+                      if curl -fsS "$SHOP_URL/api/info/"; then
                         echo
-                        echo "Shop is OPEN: version $TAG is healthy"
+                        echo "Shop is OPEN on $DEPLOY_TARGET: version $TAG at $SHOP_URL"
                         exit 0
                       fi
-                      echo "Check $i/20: not healthy yet, waiting 3s"
+                      echo "Check $i/20: not ready yet, waiting 3s"
                       sleep 3
                     done
-                    echo "HEALTH CHECK FAILED for version $TAG"
+                    echo "SMOKE TEST FAILED for $TAG on $DEPLOY_TARGET"
                     exit 1
                 '''
             }
@@ -104,20 +195,8 @@ pipeline {
     }
 
     post {
-        success {
-            script { onShop("bash ${env.DEPLOY_DIR}/deploy.sh mark-good ${env.TAG}") }
-            echo "Fuchka Express is open at ${env.APP_URL}"
-        }
-        failure {
-            echo "Deploy of ${env.TAG} failed: rolling back to the last good version"
-            // On the very first deploy there is nothing to roll back to yet
-            script { onShop("if [ -f ${env.DEPLOY_DIR}/last_good_tag ]; then bash ${env.DEPLOY_DIR}/deploy.sh rollback; else echo No good version on shop yet, nothing to roll back; fi") }
-        }
-    }
-}
-
-def onShop(String cmd) {
-    withCredentials([sshUserPrivateKey(credentialsId: 'shop-ssh', keyFileVariable: 'SSH_KEY')]) {
-        sh "ssh -i \"\$SSH_KEY\" -o StrictHostKeyChecking=accept-new ${env.SHOP_USER}@${env.SHOP_HOST} '${cmd}'"
+        success { echo "Build ${env.TAG} on ${env.BRANCH_NAME} passed" }
+        failure { echo "Build ${env.TAG} on ${env.BRANCH_NAME} FAILED: see the stage that is red" }
+        always  { sh 'docker image prune -f >/dev/null 2>&1 || true' }
     }
 }
