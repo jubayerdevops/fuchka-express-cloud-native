@@ -26,6 +26,7 @@ services:
       DB_USER: teaadda
       DB_PASSWORD: ${DB_PASSWORD}
       APP_VERSION: ${TAG}
+      SERVED_FROM: "Docker Compose 🐳"
     depends_on:
       db:
         condition: service_healthy

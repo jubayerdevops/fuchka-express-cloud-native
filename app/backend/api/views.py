@@ -6,6 +6,8 @@ from django.http import JsonResponse
 from .models import Visit
 
 VERSION = os.environ.get("APP_VERSION", "dev")
+# "Kubernetes 🚀" on the cluster, "Docker Compose 🐳" on the old single server
+SERVED_FROM = os.environ.get("SERVED_FROM", "Docker Compose 🐳")
 
 SHOP = {
     "shop": "Fuchka Express",
@@ -34,4 +36,4 @@ def health(request):
 def info(request):
     """Shop data for the frontend. Every call stores a visit in Postgres."""
     Visit.objects.create()
-    return JsonResponse({**SHOP, "visits": Visit.objects.count(), "version": VERSION})
+    return JsonResponse({**SHOP, "visits": Visit.objects.count(), "version": VERSION, "served_from": SERVED_FROM})
