@@ -12,6 +12,7 @@ class TeaAddaApiTests(TestCase):
         self.assertEqual(data["owner"], "Jubayer")
         self.assertIn("Tea Adda", data["flavor"])
         self.assertGreater(len(data["menu"]), 0)
+        self.assertIn("served_from", data)
 
     def test_visits_are_counted_in_the_database(self):
         self.client.get("/api/info/")

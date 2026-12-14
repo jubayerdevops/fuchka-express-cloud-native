@@ -11,6 +11,7 @@ h1 { font-size: 2.6rem; margin: 0; color: #b5451b; }
 h2 { margin: 8px 0; color: #7a4a24; }
 .tagline { font-style: italic; }
 .owner { font-weight: 600; }
+.served { color: #2e7d32; font-weight: 600; }
 .menu { display: grid; gap: 12px; }
 .item {
   display: flex; justify-content: space-between; align-items: center;

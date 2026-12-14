@@ -47,3 +47,6 @@ __pycache__/
 *.pyc
 *.tfplan
 terraform/plan.txt
+
+# Terraform runtime
+.terraform.lock.hcl.bak

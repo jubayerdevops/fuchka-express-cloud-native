@@ -8,6 +8,9 @@ RUN npm run build
 
 # Stage 2: serve the static files with nginx (no Node in the final image)
 FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# Defaults for Docker Compose; Kubernetes overrides them (see terraform/k8s-app)
+ENV NGINX_RESOLVER=127.0.0.11 \
+    BACKEND_HOST=backend
+COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/dist /usr/share/nginx/html
 EXPOSE 80
