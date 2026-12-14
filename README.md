@@ -30,13 +30,13 @@ fuchka-express-cloud-native/
 
 | | Before (Module 13, Mission 4) | After (this repo) |
 |---|---|---|
-| **Job type** | Single-branch pipeline job | **Multibranch Pipeline**: every branch and PR gets its own build |
+| **Job type** | Single-branch pipeline job | **Multibranch Pipeline**: every branch gets its own build |
 | **Timeout** | None: a stuck build could hang forever | `timeout(30 min)` |
 | **Timestamps** | Yes | Yes |
 | **Build history** | Last 20 builds kept | Last **10** (`buildDiscarder(logRotator(numToKeepStr: '10'))`) |
 | **Concurrent builds** | Disabled | Disabled (`disableConcurrentBuilds()`) |
 | **Repeated values** | Image names written out in full; app name and registry repeated | One `environment {}` block: `APP_NAME`, `REGISTRY`, `DOCKERHUB_USER`, and the image names built from them |
-| **Branch rules** | Every push deployed | `Test` and `Build` on **every branch/PR**; `Push` and `Deploy` **only on `main`** (`when { branch 'main' }`) |
+| **Branch rules** | Every push deployed | `Test` and `Build` on **every branch**; `Push` and `Deploy` **only on `main`** (`when { branch 'main' }`) |
 | **Deploy target** | Docker Compose over SSH only | `DEPLOY_TARGET` choice: **`kubernetes`** (default) or **`docker-compose`** |
 | **Deploy method** | `scp` + `ssh` + `docker compose up` | `terraform apply -var="image_tag=<sha>"` → `kubectl rollout status` |
 | **Rollback** | Custom `last_good_tag` file | `kubectl rollout undo` (k8s). The compose target keeps `last_good_tag`. |
@@ -71,8 +71,9 @@ fuchka-express-cloud-native/
 
 1. `git checkout -b feature/<change>` from `main`.
 2. Edit `app/Jenkinsfile` (or Terraform), commit, `git push -u origin feature/<change>`.
-3. Open a Pull Request on GitHub. Jenkins builds the PR (`PR-n`): only Checkout → Test → Build run. Push and Deploy are skipped (shown as *skipped due to when conditional*).
-4. Merge the PR once it is green. Jenkins builds `main`, which pushes and deploys.
+3. Jenkins builds the feature branch: only Checkout → Test → Build run. Push and Deploy are skipped (shown as *skipped due to when conditional*, see S2).
+4. Open a Pull Request on GitHub once the branch build is green.
+5. Merge the PR. Jenkins builds `main`, which pushes and deploys.
 
 PRs in this repo:
 
@@ -147,9 +148,8 @@ sudo bash scripts/linux/m14-setup.sh      # Jenkins + Java 21, Terraform, kubect
   | `db-password` | Secret text | the Postgres password |
 
 - *New Item → Multibranch Pipeline*:
-  - Branch source GitHub → this repo
+  - Branch source **Git** → `https://github.com/jubayerdevops/fuchka-express-cloud-native.git` (public repo, no credentials)
   - **Script Path `app/Jenkinsfile`**
-  - Discover branches + PRs from origin
   - *Scan triggers: periodically, 1 minute*. The VM is on a host-only network, so GitHub webhooks can't reach it.
 
 **3. Run:** merge a PR into `main`, or open `main` → *Build with Parameters* → `DEPLOY_TARGET=kubernetes`.
@@ -182,26 +182,43 @@ terraform -chdir=terraform/kind-cluster destroy
 
 ## Screenshots
 
-| # | Shows | File |
-|---|---|---|
-| S1 | Multibranch job with `main`, the feature branches and PRs | `screenshots/s1-multibranch.png` |
-| S2 | PR build: Push/Deploy *skipped* by `when` | `screenshots/s2-pr-build.png` |
-| S3 | `main` build with timestamps and `DEPLOY_TARGET=kubernetes` | `screenshots/s3-main-build.png` |
-| S4 | Merged pull requests on GitHub | `screenshots/s4-pull-requests.png` |
-| S5 | `terraform apply` output (k8s-app) | `screenshots/s5-terraform-apply.png` |
-| S6 | `kubectl get all,pvc,hpa -n fuchka-jubayerdevops` | `screenshots/s6-kubectl.png` |
-| S7 | The shop page: name, flavor, "(served from Kubernetes 🚀)" | `screenshots/s7-shop-k8s.png` |
-| S8 | State files in the S3 bucket under `module14/` | `screenshots/s8-remote-state.png` |
-| S9 | Failed rollout → `kubectl rollout undo` in the log | `screenshots/s9-rollback.png` |
+All taken from the first real run on 2026-12-15 (`main` build #1, commit `9bc4023`, 8 min 51 s).
+
+### Mission 1: Pipeline Makeover
+
+**S1: Multibranch job, one build per branch**
+![S1](screenshots/s1-multibranch.png)
+
+**S2: Feature branch: Test + Build run, Push/Deploy/Smoke test skipped by `when { branch 'main' }`**
+![S2](screenshots/s2-branch-build.png)
+
+**S3: `main` build: all green, `DEPLOY_TARGET=kubernetes` (docker-compose stage skipped)**
+![S3](screenshots/s3-main-build.png)
+
+**S4: Every change merged through a Pull Request**
+![S4](screenshots/s4-pull-requests.png)
+
+### Mission 2: Kubernetes Kitchen
+
+**S5: Terraform from Jenkins: kind cluster + metrics-server created, then the app stack with `image_tag=<sha>`**
+![S5](screenshots/s5-terraform-apply.png)
+
+**S6: Everything in `fuchka-jubayerdevops`: 2 backend + 2 frontend pods, postgres StatefulSet, NodePort 30080, HPA `cpu 3%/70%` 2–5 pods, PVC 1Gi Bound**
+![S6](screenshots/s6-kubectl.png)
+
+**S7: The shop at `http://192.168.56.10:30080`: "(served from Kubernetes 🚀)", Postgres connected, version = Git SHA**
+![S7](screenshots/s7-shop-k8s.png)
+
+Not captured: the S3 state listing and a deliberate failed rollout → `kubectl rollout undo` (see the checklist below).
 
 ---
 
 ## Status and picking this up again
 
-**Status (2026-12-14):**
-- Code for Missions 1 and 2 is complete and merged through PRs.
-- `terraform fmt` and `terraform validate` pass for both stacks, and the backend tests pass.
-- Not run end-to-end on the VM yet, so the screenshots above are still to be taken.
+**Status (2026-12-15):**
+- Missions 1 and 2 are complete, merged through PRs, and **run end-to-end on the VM**. The first `main` build deployed to kind and was green (screenshots above).
+- On the first deploy, the backend restarted 3 times while Postgres was still pulling its image, then became ready on its own. The pipeline's `rollout status` waited it out.
+- Not done yet: a deliberate failed rollout to show `kubectl rollout undo` in action (step 6 below).
 
 **Checklist to resume:**
 1. Start the VM (`192.168.56.10`). Give it at least **6 GB RAM**: kind, Jenkins and the app together use about 4 GB.
