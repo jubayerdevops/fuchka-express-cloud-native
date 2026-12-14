@@ -215,6 +215,9 @@ All taken from the first real run on 2026-12-15 (`main` build #1, commit `9bc402
 **S9: Automatic rollback: a broken readiness probe was merged on purpose (PR #4). `rollout status` timed out after 180 s, so `post { failure }` ran `kubectl rollout undo`. The old pods kept serving the whole time (maxUnavailable 0), and the fix was merged in the next PR.**
 ![S9](screenshots/s9-rollback.png)
 
+**S9b: `kubectl rollout history` after the undo.** Revision 1 (good) → 2 (broken probe) → `rollout undo` copies revision 1 forward as **revision 3**. That is why revision 1 is no longer listed.
+![S9b](screenshots/s9b-rollout-history.png)
+
 ---
 
 ## Status and picking this up again
