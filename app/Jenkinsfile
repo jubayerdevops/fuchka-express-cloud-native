@@ -1,0 +1,123 @@
+// Mission 4: Open the Shop
+// GitHub push -> test -> build -> push to Docker Hub -> deploy over SSH -> health check
+// If the health check fails, the post { failure } block rolls back to the last good version.
+pipeline {
+    agent { label 'linux' }
+
+    triggers { githubPush() }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    environment {
+        DOCKERHUB_USER = 'jubayer254'
+        SHOP_HOST      = '192.168.56.10'
+        SHOP_USER      = 'shopagent'
+        APP_URL        = 'http://192.168.56.10:8088'
+        DEPLOY_DIR     = '/home/shopagent/tea-adda'
+        BACKEND_IMAGE  = 'jubayer254/tea-adda-backend'
+        FRONTEND_IMAGE = 'jubayer254/tea-adda-frontend'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.TAG = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.TAG}"
+                }
+                echo "Building version ${env.TAG}"
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh '''
+                    docker run --rm -v "$PWD/app/backend:/src" -w /src python:3.12-slim \
+                      sh -c "pip install -q --root-user-action=ignore -r requirements.txt && DB_ENGINE=sqlite python manage.py test -v 2"
+                '''
+            }
+        }
+
+        stage('Build images') {
+            steps {
+                sh '''
+                    docker build -t $BACKEND_IMAGE:$TAG  app/backend
+                    docker build -t $FRONTEND_IMAGE:$TAG app/frontend
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub',
+                                                  usernameVariable: 'DH_USER',
+                                                  passwordVariable: 'DH_TOKEN')]) {
+                    sh '''
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        docker push $BACKEND_IMAGE:$TAG
+                        docker push $FRONTEND_IMAGE:$TAG
+                        docker logout
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy over SSH') {
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: 'shop-ssh', keyFileVariable: 'SSH_KEY'),
+                                 string(credentialsId: 'db-password', variable: 'DB_PASSWORD')]) {
+                    sh '''
+                        SSH_OPTS="-i $SSH_KEY -o StrictHostKeyChecking=accept-new"
+                        ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "mkdir -p $DEPLOY_DIR"
+                        scp $SSH_OPTS app/docker-compose.yml app/deploy.sh $SHOP_USER@$SHOP_HOST:$DEPLOY_DIR/
+                        # The password travels over SSH stdin, never on a command line or in Git
+                        printf 'DB_PASSWORD=%s\\n' "$DB_PASSWORD" | \
+                          ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "umask 077 && cat > $DEPLOY_DIR/secrets.env"
+                        ssh $SSH_OPTS $SHOP_USER@$SHOP_HOST "bash $DEPLOY_DIR/deploy.sh deploy $TAG"
+                    '''
+                }
+            }
+        }
+
+        stage('Health check') {
+            steps {
+                sh '''
+                    for i in $(seq 1 20); do
+                      if curl -fsS "$APP_URL/api/health/"; then
+                        echo
+                        echo "Shop is OPEN: version $TAG is healthy"
+                        exit 0
+                      fi
+                      echo "Check $i/20: not healthy yet, waiting 3s"
+                      sleep 3
+                    done
+                    echo "HEALTH CHECK FAILED for version $TAG"
+                    exit 1
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            script { onShop("bash ${env.DEPLOY_DIR}/deploy.sh mark-good ${env.TAG}") }
+            echo "Fuchka Express is open at ${env.APP_URL}"
+        }
+        failure {
+            echo "Deploy of ${env.TAG} failed: rolling back to the last good version"
+            // On the very first deploy there is nothing to roll back to yet
+            script { onShop("if [ -f ${env.DEPLOY_DIR}/last_good_tag ]; then bash ${env.DEPLOY_DIR}/deploy.sh rollback; else echo No good version on shop yet, nothing to roll back; fi") }
+        }
+    }
+}
+
+def onShop(String cmd) {
+    withCredentials([sshUserPrivateKey(credentialsId: 'shop-ssh', keyFileVariable: 'SSH_KEY')]) {
+        sh "ssh -i \"\$SSH_KEY\" -o StrictHostKeyChecking=accept-new ${env.SHOP_USER}@${env.SHOP_HOST} '${cmd}'"
+    }
+}

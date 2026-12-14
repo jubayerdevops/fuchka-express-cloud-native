@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #fdf6ec;
+  color: #3b2414;
+}
+.shop { max-width: 760px; margin: 0 auto; padding: 40px 20px; }
+header { text-align: center; margin-bottom: 32px; }
+h1 { font-size: 2.6rem; margin: 0; color: #b5451b; }
+h2 { margin: 8px 0; color: #7a4a24; }
+.tagline { font-style: italic; }
+.owner { font-weight: 600; }
+.menu { display: grid; gap: 12px; }
+.item {
+  display: flex; justify-content: space-between; align-items: center;
+  background: #fff; border-radius: 12px; padding: 16px 20px;
+  box-shadow: 0 2px 8px rgba(59, 36, 20, 0.08);
+}
+.item h3 { margin: 0 0 4px; }
+.item p { margin: 0; color: #7a5a44; font-size: 0.95rem; }
+.price { font-size: 1.3rem; font-weight: 700; color: #b5451b; }
+footer {
+  margin-top: 32px; display: flex; gap: 20px; justify-content: center;
+  flex-wrap: wrap; font-size: 0.9rem; color: #7a5a44;
+}
+.ok { color: #2e7d32; font-weight: 600; }
+.down { color: #c62828; font-weight: 600; text-align: center; }

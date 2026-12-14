@@ -1,0 +1,49 @@
+# --- Secrets: never commit (penalty -5) ---
+.env
+*.env
+!.env.example
+*.pem
+*.key
+*_key
+*_key.pub
+id_rsa*
+id_ed25519*
+secret-file
+*.tfvars
+!*.tfvars.example
+
+# --- Terraform ---
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+crash.log
+
+# --- Build output ---
+node_modules/
+dist/
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+
+# --- Jenkins agent files ---
+agent.jar
+remoting/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# App runtime files
+secrets.env
+last_good_tag
+*.sqlite3
+__pycache__/
+*.pyc
+*.tfplan
+terraform/plan.txt

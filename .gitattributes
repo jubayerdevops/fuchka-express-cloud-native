@@ -1,0 +1,11 @@
+# Linux files must keep LF line endings, or bash breaks
+*.sh          text eol=lf
+Jenkinsfile*  text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+*.tf          text eol=lf
+*.py          text eol=lf
+Dockerfile    text eol=lf
+# PowerShell is fine with CRLF
+*.ps1         text eol=crlf
+*.png         binary
