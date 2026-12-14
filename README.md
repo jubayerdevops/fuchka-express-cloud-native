@@ -209,7 +209,11 @@ All taken from the first real run on 2026-12-15 (`main` build #1, commit `9bc402
 **S7: The shop at `http://192.168.56.10:30080`: "(served from Kubernetes 🚀)", Postgres connected, version = Git SHA**
 ![S7](screenshots/s7-shop-k8s.png)
 
-Not captured: the S3 state listing and a deliberate failed rollout → `kubectl rollout undo` (see the checklist below).
+**S8: Remote state with locking: two separate keys under `module14/` in the S3 bucket, and their entries in the DynamoDB lock table (AWS emulator on the VM)**
+![S8](screenshots/s8-remote-state.png)
+
+**S9: Automatic rollback: a broken readiness probe was merged on purpose (PR #4). `rollout status` timed out after 180 s, so `post { failure }` ran `kubectl rollout undo`. The old pods kept serving the whole time (maxUnavailable 0), and the fix was merged in the next PR.**
+![S9](screenshots/s9-rollback.png)
 
 ---
 
@@ -218,18 +222,18 @@ Not captured: the S3 state listing and a deliberate failed rollout → `kubectl 
 **Status (2026-12-15):**
 - Missions 1 and 2 are complete, merged through PRs, and **run end-to-end on the VM**. The first `main` build deployed to kind and was green (screenshots above).
 - On the first deploy, the backend restarted 3 times while Postgres was still pulling its image, then became ready on its own. The pipeline's `rollout status` waited it out.
-- Not done yet: a deliberate failed rollout to show `kubectl rollout undo` in action (step 6 below).
+- The rollback was tested on purpose (S9, PR #4): the bad rollout was undone automatically, then the probe was fixed in the next PR and `main` went green again.
+- All 9 screenshots are in the README.
 
 **Checklist to resume:**
 1. Start the VM (`192.168.56.10`). Give it at least **6 GB RAM**: kind, Jenkins and the app together use about 4 GB.
 2. `git pull` the repo on the VM, then run `sudo bash scripts/linux/m14-setup.sh` (safe to run again).
 3. In Jenkins, check the credentials `dockerhub` and `db-password` and the Multibranch job (Script Path `app/Jenkinsfile`).
 4. Build `main` with `DEPLOY_TARGET=kubernetes`. Open `http://192.168.56.10:30080`.
-5. Take the screenshots S1–S9.
-6. For S9 (rollback), make the backend fail on purpose and merge that through a PR:
-   - Example: change the readiness path to `/api/broken/` in `terraform/k8s-app/backend.tf`.
-   - The build must go red with `rollout undo` in the log.
-   - Revert the change with another PR afterwards.
+5. To demo the rollback again, make the backend fail on purpose and merge that through a PR:
+   - Change the readiness path to `/api/broken/` in `terraform/k8s-app/backend.tf` (as in PR #4).
+   - The build goes red with `rollout undo` in the log.
+   - Revert the change with another PR right afterwards, or every `main` build stays red.
 
 **Gotchas to remember:**
 - **The AWS emulator (moto) keeps state in memory.** If the `aws-emulator` container restarts, both Terraform state files are lost, but the kind cluster still exists. Fix it with one of these:
@@ -238,6 +242,8 @@ Not captured: the S3 state listing and a deliberate failed rollout → `kubectl 
 - **Jenkins must be in the `docker` group** (the setup script does this and restarts Jenkins). If a build says `permission denied ... docker.sock`, run `sudo systemctl restart jenkins`.
 - **The kubeconfig belongs to the `jenkins` user** (`/var/lib/jenkins/.kube/config`). To use kubectl as yourself, run `sudo cat` on that file into `~/.kube/config`.
 - **After `kubectl rollout undo`, Terraform's state still has the bad tag.** That is fine: the next green build applies a new tag and fixes the drift.
+- **The VM froze once (out of memory) and rebooted, which wiped the emulator's state.** Cause: `main` was building while another big image was downloading, and the VM had **no swap**. Fix used: a 2 GB swapfile (`/swapfile`, in `/etc/fstab`), then `docker rm -f fuchka-control-plane` and a rebuild of `main`.
+- **A merge to `main` starts a deploy build by itself.** That includes docs-only PRs. Don't run other heavy work on the VM at the same time.
 - **No webhooks:** the VM is on a host-only network, so Jenkins scans the repo every minute instead.
 - **Ports:** Jenkins 8080, Compose shop 8088, Kubernetes shop 30080, AWS emulator 4566.
 
